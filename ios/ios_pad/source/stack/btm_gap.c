@@ -44,6 +44,12 @@ uint8_t btm_ble_is_discoverable_hook(BD_ADDR bda, uint8_t evt_type, uint8_t* p)
             return 1;
         }
 
+        // 8BitDo controllers might not advertise an appearance, accept them by name.
+        // Unsupported models are rejected in initController after connecting.
+        if (strncmp(nameBuf, "8BitDo", 6) == 0) {
+            return 1;
+        }
+
         if (mfrData && mfrDataLen >= 9) {
             uint16_t manufacturerId = mfrData[0] | (mfrData[1] << 8);
             // Nintendo (Switch 2 controllers)

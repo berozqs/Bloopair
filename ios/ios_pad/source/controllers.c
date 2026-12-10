@@ -126,6 +126,7 @@ void controllerInit_dualshock4(Controller* controller);
 void controllerInit_dualshock3(Controller* controller);
 void controllerInit_stadia(Controller* controller);
 void controllerInit_switch2(Controller* controller);
+void controllerInit_8bitdo(Controller* controller);
 
 int initController(uint8_t* bda, uint8_t handle)
 {
@@ -209,6 +210,9 @@ int initController(uint8_t* bda, uint8_t handle)
             return 0;
         } else if (vendor_id == 0x18d1 && product_id == 0x9400) { // stadia controller
             controllerInit_stadia(controller);
+            return 0;
+        } else if (vendor_id == 0x2dc8 && product_id == 0x301b) { // 8bitdo ultimate 2c wireless (BLE)
+            controllerInit_8bitdo(controller);
             return 0;
         }
     } else if (magic == MAGIC_SWITCH) {
