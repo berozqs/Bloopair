@@ -28,6 +28,12 @@
 #define HID_BLE_MAX_REPORTS     8
 #define HID_BLE_MAX_REPORT_LEN  128
 
+// Diagnostic build: retry connections whose link drops before GATT is ready
+// (e.g. HCI reason 0x3e "connection failed to be established"), each time with
+// gentler connection parameters than the Wii U's defaults (7.5ms interval, 32s supervision timeout)
+#define HID_BLE_MAX_CONNECT_RETRIES 2
+#define HID_BLE_RETRY_DELAY         500
+
 typedef enum {
     HID_BLE_STATE_INIT,
     HID_BLE_STATE_CONNECT,
@@ -78,6 +84,8 @@ typedef struct {
     uint8_t currentReportToProcess;
 
     uint8_t batteryLevelPending;
+
+    uint8_t connectRetries;
 } HIDBLEHandle;
 
 static HIDBLECallback hid_callback;
@@ -701,9 +709,90 @@ static void _HID_BLE_Handle_Notification_Event(HIDBLEHandle* handle, GATTNotific
     }
 }
 
+static void _HID_BLE_GATT_Callback(GATTHandle* gattHandle, GATTEvent event, GATTEventData* data);
+
+static void _HID_BLE_SetRetryConnParams(HIDBLEHandle* handle)
+{
+    // The device record was allocated by L2CAP for the failed attempt,
+    // the next direct connection reads its preferred connection parameters
+    tBTM_SEC_DEV_REC* dev = btm_find_dev(handle->addr);
+    if (!dev) {
+        DEBUG_PRINT("HID: No device record to set connection parameters\n");
+        return;
+    }
+
+    if (handle->connectRetries == 1) {
+        // 15ms interval, 3s supervision timeout
+        dev->conn_params.min_conn_int = 0x000c;
+        dev->conn_params.max_conn_int = 0x000c;
+        dev->conn_params.slave_latency = 0;
+        dev->conn_params.supervision_tout = 0x012c;
+    } else {
+        // 30-50ms interval, 5s supervision timeout
+        dev->conn_params.min_conn_int = 0x0018;
+        dev->conn_params.max_conn_int = 0x0028;
+        dev->conn_params.slave_latency = 0;
+        dev->conn_params.supervision_tout = 0x01f4;
+    }
+}
+
+static void _HID_BLE_Retry_Cback(TIMER_LIST_ENT* p_tle)
+{
+    HIDBLEHandle* handle = (HIDBLEHandle*) p_tle->param;
+
+    if (!handle->inUse || handle->state != HID_BLE_STATE_CONNECT) {
+        return;
+    }
+
+    DEBUG_PRINT("HID: Retrying connection to %s (%d)\n", bdaddr_to_string(handle->addr), handle->connectRetries);
+
+    if (!GATT_Connect(handle->addr, &_HID_BLE_GATT_Callback)) {
+        HIDBLEEventData eventData;
+        eventData.connect.status = HID_BLE_STATUS_FAILURE;
+        eventData.connect.handle = BTA_HH_INVALID_HANDLE;
+        memcpy(eventData.connect.addr, handle->addr, sizeof(BD_ADDR));
+        _HID_BLE_FreeHandle(handle);
+        hid_callback(HID_BLE_EVENT_CONNECT, &eventData);
+    }
+}
+
+static void _HID_BLE_Handle_EarlyDisconnect(HIDBLEHandle* handle)
+{
+    if (handle->connectRetries < HID_BLE_MAX_CONNECT_RETRIES) {
+        handle->connectRetries++;
+        _HID_BLE_SetRetryConnParams(handle);
+
+        // Wait for the old GATT handle to be released before connecting again
+        handle->timer.param = (uint32_t) handle;
+        handle->timer.p_cback = (TIMER_CBACK*) _HID_BLE_Retry_Cback;
+        bta_sys_start_timer(&handle->timer, 0, HID_BLE_RETRY_DELAY);
+        return;
+    }
+
+    DEBUG_PRINT("HID: Giving up connecting to %s\n", bdaddr_to_string(handle->addr));
+
+    HIDBLEEventData eventData;
+    eventData.connect.status = HID_BLE_STATUS_FAILURE;
+    eventData.connect.handle = BTA_HH_INVALID_HANDLE;
+    memcpy(eventData.connect.addr, handle->addr, sizeof(BD_ADDR));
+    _HID_BLE_FreeHandle(handle);
+    hid_callback(HID_BLE_EVENT_CONNECT, &eventData);
+}
+
 static void _HID_BLE_GATT_Callback(GATTHandle* gattHandle, GATTEvent event, GATTEventData* data)
 {
     HIDBLEHandle* handle = _HID_BLE_GetHandleFromGATTHandle(gattHandle);
+
+    // The link dropped before the GATT connection was ready, the HID handle isn't bound to the GATT handle yet
+    if (event == GATT_EVENT_DISCONNECT && !handle) {
+        HIDBLEHandle* pending = _HID_BLE_GetHandleFromBDA(GATT_GetAddress(gattHandle));
+        if (pending && pending->state == HID_BLE_STATE_CONNECT) {
+            DEBUG_PRINT("HID: Link to %s dropped before GATT was ready\n", bdaddr_to_string(pending->addr));
+            _HID_BLE_Handle_EarlyDisconnect(pending);
+            return;
+        }
+    }
+
     if (event != GATT_EVENT_CONNECT && !handle) {
         DEBUG_PRINT("HID: No handle for event %d?\n", event);
         return;

@@ -146,6 +146,8 @@ void GATT_SetHandleParam(GATTHandle* handle, void* param);
 
 void* GATT_GetHandleParam(GATTHandle* handle);
 
+const uint8_t* GATT_GetAddress(GATTHandle* handle);
+
 // Discover All Primary Services
 uint8_t GATT_DiscoverAllPrimaryServices(GATTHandle* handle);
 

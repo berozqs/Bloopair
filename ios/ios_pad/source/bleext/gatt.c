@@ -912,6 +912,11 @@ void* GATT_GetHandleParam(GATTHandle* handle)
     return handle->userParam;
 }
 
+const uint8_t* GATT_GetAddress(GATTHandle* handle)
+{
+    return handle->addr;
+}
+
 uint8_t GATT_DiscoverAllPrimaryServices(GATTHandle* handle)
 {
     if (!_GATT_CheckHandle(handle)) {
