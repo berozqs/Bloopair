@@ -19,6 +19,7 @@
 #include "gatt.h"
 #include "main.h"
 #include "smp.h"
+#include "bta/bta_api.h"
 #include "stack/btm.h"
 #include "stack/hid.h"
 #include "stack/l2c.h"
@@ -28,11 +29,13 @@
 #define HID_BLE_MAX_REPORTS     8
 #define HID_BLE_MAX_REPORT_LEN  128
 
-// Diagnostic build: retry connections whose link drops before GATT is ready
-// (e.g. HCI reason 0x3e "connection failed to be established"), each time with
-// gentler connection parameters than the Wii U's defaults (7.5ms interval, 32s supervision timeout)
+// Diagnostic build: connect with gentler connection parameters than the Wii U's defaults
+// (7.5ms interval, 32s supervision timeout) and retry connections whose link drops before GATT is ready
+// (e.g. HCI reason 0x3e "connection failed to be established") with different parameters.
+// After a failed link the controller waits for the supervision timeout before advertising again,
+// so each retry waits for the previous attempt's timeout first.
 #define HID_BLE_MAX_CONNECT_RETRIES 2
-#define HID_BLE_RETRY_DELAY         500
+#define HID_BLE_ADD_DEVICE_DELAY    100
 
 typedef enum {
     HID_BLE_STATE_INIT,
@@ -85,7 +88,7 @@ typedef struct {
 
     uint8_t batteryLevelPending;
 
-    uint8_t connectRetries;
+    uint8_t connectAttempt;
 } HIDBLEHandle;
 
 static HIDBLECallback hid_callback;
@@ -711,32 +714,45 @@ static void _HID_BLE_Handle_Notification_Event(HIDBLEHandle* handle, GATTNotific
 
 static void _HID_BLE_GATT_Callback(GATTHandle* gattHandle, GATTEvent event, GATTEventData* data);
 
-static void _HID_BLE_SetRetryConnParams(HIDBLEHandle* handle)
+typedef struct {
+    uint16_t minInterval;
+    uint16_t maxInterval;
+    uint16_t timeout;
+} HIDBLEConnParams;
+
+static const HIDBLEConnParams hid_ble_conn_params[HID_BLE_MAX_CONNECT_RETRIES + 1] = {
+    { 0x000c, 0x000c, 0x012c }, // 15ms interval, 3s supervision timeout
+    { 0x0018, 0x0028, 0x01f4 }, // 30-50ms interval, 5s supervision timeout
+    { 0x0050, 0x0050, 0x0258 }, // 100ms interval, 6s supervision timeout
+};
+
+static void _HID_BLE_SetConnParams(HIDBLEHandle* handle)
 {
-    // The device record was allocated by L2CAP for the failed attempt,
-    // the next direct connection reads its preferred connection parameters
+    // The next direct connection reads its preferred connection parameters from the device record
     tBTM_SEC_DEV_REC* dev = btm_find_dev(handle->addr);
     if (!dev) {
         DEBUG_PRINT("HID: No device record to set connection parameters\n");
         return;
     }
 
-    if (handle->connectRetries == 1) {
-        // 15ms interval, 3s supervision timeout
-        dev->conn_params.min_conn_int = 0x000c;
-        dev->conn_params.max_conn_int = 0x000c;
-        dev->conn_params.slave_latency = 0;
-        dev->conn_params.supervision_tout = 0x012c;
-    } else {
-        // 30-50ms interval, 5s supervision timeout
-        dev->conn_params.min_conn_int = 0x0018;
-        dev->conn_params.max_conn_int = 0x0028;
-        dev->conn_params.slave_latency = 0;
-        dev->conn_params.supervision_tout = 0x01f4;
-    }
+    const HIDBLEConnParams* params = &hid_ble_conn_params[handle->connectAttempt];
+    dev->conn_params.min_conn_int = params->minInterval;
+    dev->conn_params.max_conn_int = params->maxInterval;
+    dev->conn_params.slave_latency = 0;
+    dev->conn_params.supervision_tout = params->timeout;
 }
 
-static void _HID_BLE_Retry_Cback(TIMER_LIST_ENT* p_tle)
+static void _HID_BLE_ReportConnectFailure(HIDBLEHandle* handle)
+{
+    HIDBLEEventData eventData;
+    eventData.connect.status = HID_BLE_STATUS_FAILURE;
+    eventData.connect.handle = BTA_HH_INVALID_HANDLE;
+    memcpy(eventData.connect.addr, handle->addr, sizeof(BD_ADDR));
+    _HID_BLE_FreeHandle(handle);
+    hid_callback(HID_BLE_EVENT_CONNECT, &eventData);
+}
+
+static void _HID_BLE_Connect_Cback(TIMER_LIST_ENT* p_tle)
 {
     HIDBLEHandle* handle = (HIDBLEHandle*) p_tle->param;
 
@@ -744,39 +760,52 @@ static void _HID_BLE_Retry_Cback(TIMER_LIST_ENT* p_tle)
         return;
     }
 
-    DEBUG_PRINT("HID: Retrying connection to %s (%d)\n", bdaddr_to_string(handle->addr), handle->connectRetries);
+    DEBUG_PRINT("HID: Connecting to %s (attempt %d)\n", bdaddr_to_string(handle->addr), handle->connectAttempt);
 
+    _HID_BLE_SetConnParams(handle);
     if (!GATT_Connect(handle->addr, &_HID_BLE_GATT_Callback)) {
-        HIDBLEEventData eventData;
-        eventData.connect.status = HID_BLE_STATUS_FAILURE;
-        eventData.connect.handle = BTA_HH_INVALID_HANDLE;
-        memcpy(eventData.connect.addr, handle->addr, sizeof(BD_ADDR));
-        _HID_BLE_FreeHandle(handle);
-        hid_callback(HID_BLE_EVENT_CONNECT, &eventData);
+        _HID_BLE_ReportConnectFailure(handle);
     }
+}
+
+static void _HID_BLE_StartConnectTimer(HIDBLEHandle* handle, int32_t delay)
+{
+    handle->timer.param = (uint32_t) handle;
+    handle->timer.p_cback = (TIMER_CBACK*) _HID_BLE_Connect_Cback;
+    bta_sys_start_timer(&handle->timer, 0, delay);
+}
+
+static uint8_t _HID_BLE_StartConnect(HIDBLEHandle* handle)
+{
+    if (btm_find_dev(handle->addr)) {
+        _HID_BLE_SetConnParams(handle);
+        return GATT_Connect(handle->addr, &_HID_BLE_GATT_Callback);
+    }
+
+    // There is no device record yet to hold the connection parameters,
+    // add the device and connect once the record has been created
+    uint8_t devType = BT_DEVICE_TYPE_BLE;
+    uint8_t addrType = BLE_ADDR_PUBLIC;
+    BTM_ReadDevInfo(handle->addr, &devType, &addrType);
+    BTA_DmAddBleDevice(handle->addr, addrType, BT_DEVICE_TYPE_BLE);
+
+    _HID_BLE_StartConnectTimer(handle, HID_BLE_ADD_DEVICE_DELAY);
+    return 1;
 }
 
 static void _HID_BLE_Handle_EarlyDisconnect(HIDBLEHandle* handle)
 {
-    if (handle->connectRetries < HID_BLE_MAX_CONNECT_RETRIES) {
-        handle->connectRetries++;
-        _HID_BLE_SetRetryConnParams(handle);
+    if (handle->connectAttempt < HID_BLE_MAX_CONNECT_RETRIES) {
+        // Wait until the controller gave up on the failed link (supervision timeout is in 10ms units)
+        int32_t delay = hid_ble_conn_params[handle->connectAttempt].timeout * 10 + 1000;
 
-        // Wait for the old GATT handle to be released before connecting again
-        handle->timer.param = (uint32_t) handle;
-        handle->timer.p_cback = (TIMER_CBACK*) _HID_BLE_Retry_Cback;
-        bta_sys_start_timer(&handle->timer, 0, HID_BLE_RETRY_DELAY);
+        handle->connectAttempt++;
+        _HID_BLE_StartConnectTimer(handle, delay);
         return;
     }
 
     DEBUG_PRINT("HID: Giving up connecting to %s\n", bdaddr_to_string(handle->addr));
-
-    HIDBLEEventData eventData;
-    eventData.connect.status = HID_BLE_STATUS_FAILURE;
-    eventData.connect.handle = BTA_HH_INVALID_HANDLE;
-    memcpy(eventData.connect.addr, handle->addr, sizeof(BD_ADDR));
-    _HID_BLE_FreeHandle(handle);
-    hid_callback(HID_BLE_EVENT_CONNECT, &eventData);
+    _HID_BLE_ReportConnectFailure(handle);
 }
 
 static void _HID_BLE_GATT_Callback(GATTHandle* gattHandle, GATTEvent event, GATTEventData* data)
@@ -891,7 +920,8 @@ uint8_t HID_BLE_Open(BD_ADDR addr)
     memcpy(handle->addr, addr, sizeof(handle->addr));
 
     handle->state = HID_BLE_STATE_CONNECT;
-    return GATT_Connect(handle->addr, &_HID_BLE_GATT_Callback);
+    handle->connectAttempt = 0;
+    return _HID_BLE_StartConnect(handle);
 }
 
 uint8_t HID_BLE_Close(uint8_t devHandle)
