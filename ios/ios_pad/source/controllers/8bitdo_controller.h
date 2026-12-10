@@ -34,6 +34,10 @@
  *   [8]    A 0x01, B 0x02, L4 0x04, X 0x08, Y 0x10, R4 0x20, LB 0x40, RB 0x80
  *   [9]    View 0x04, Menu 0x08, Home 0x10, L3 0x20, R3 0x40
  *
+ * This matches the controller's HID report map (report 1: hat, X/Y/Z/Rz, accelerator/brake,
+ * 16 buttons, battery) and was verified on hardware. Buttons 9/10 (0x01/0x02 in byte [9]) are
+ * digital versions of the triggers and are ignored in favor of the analog values.
+ *
  * Raw bytes are read instead of using bitfields, so the layout doesn't depend
  * on the endianness of the IOP.
  */

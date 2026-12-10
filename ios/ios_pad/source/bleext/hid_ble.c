@@ -29,11 +29,11 @@
 #define HID_BLE_MAX_REPORTS     8
 #define HID_BLE_MAX_REPORT_LEN  128
 
-// Diagnostic build: connect with gentler connection parameters than the Wii U's defaults
-// (7.5ms interval, 32s supervision timeout) and retry connections whose link drops before GATT is ready
-// (e.g. HCI reason 0x3e "connection failed to be established") with different parameters.
-// After a failed link the controller waits for the supervision timeout before advertising again,
-// so each retry waits for the previous attempt's timeout first.
+// Some controllers (e.g. the 8BitDo Ultimate 2C Wireless) never establish a link with the Wii U's default
+// connection parameters (7.5ms interval, 32s supervision timeout): the link drops with HCI reason 0x3e
+// ("connection failed to be established"), and the controller only advertises again once the 32s supervision
+// timeout has passed. Connect with gentler initial parameters instead, and retry links that drop before GATT is
+// ready. The parameters are updated for low latency once the connection is set up.
 #define HID_BLE_MAX_CONNECT_RETRIES 2
 #define HID_BLE_ADD_DEVICE_DELAY    100
 
@@ -722,8 +722,8 @@ typedef struct {
 
 static const HIDBLEConnParams hid_ble_conn_params[HID_BLE_MAX_CONNECT_RETRIES + 1] = {
     { 0x000c, 0x000c, 0x012c }, // 15ms interval, 3s supervision timeout
+    { 0x000c, 0x000c, 0x012c }, // 15ms interval, 3s supervision timeout
     { 0x0018, 0x0028, 0x01f4 }, // 30-50ms interval, 5s supervision timeout
-    { 0x0050, 0x0050, 0x0258 }, // 100ms interval, 6s supervision timeout
 };
 
 static void _HID_BLE_SetConnParams(HIDBLEHandle* handle)

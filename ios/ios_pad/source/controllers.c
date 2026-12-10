@@ -211,7 +211,7 @@ int initController(uint8_t* bda, uint8_t handle)
         } else if (vendor_id == 0x18d1 && product_id == 0x9400) { // stadia controller
             controllerInit_stadia(controller);
             return 0;
-        } else if (vendor_id == 0x2dc8) { // 8bitdo (diagnostic build: any product id, expected 0x301b for the ultimate 2c wireless over BLE)
+        } else if (vendor_id == 0x2dc8 && product_id == 0x301b) { // 8bitdo ultimate 2c wireless (BLE)
             controllerInit_8bitdo(controller);
             return 0;
         }

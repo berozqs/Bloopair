@@ -26,9 +26,6 @@
 #include "wud.h"
 #include "romdump.h"
 
-// Diagnostic build: create sd:/wiiu/bloopair/logs for the packet logger
-#define PACKETLOGGER
-
 #define HH_SEND_DATA_OFFSET 0x29
 
 static const uint8_t wiiu_pro_controller_id[] = { 0x00, 0x00, 0xa4, 0x20, 0x01, 0x20 };

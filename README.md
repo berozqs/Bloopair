@@ -23,7 +23,7 @@ To pair a DualShock 3 to the console, see the [Pairing a DualShock 3](#pairing-a
 - Sony DualShock 4 Controller
 - Sony DualSense Controller
 - Google Stadia Controller
-- 8BitDo Ultimate 2C Wireless Controller (Bluetooth mode, experimental)  
+- 8BitDo Ultimate 2C Wireless Controller (Bluetooth mode)  
 Shows up as an Xbox One Controller in Koopair. The L4/R4 bumpers aren't reported.
 
 ## Installation
